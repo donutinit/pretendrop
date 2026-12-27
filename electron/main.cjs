@@ -173,7 +173,8 @@ async function backUpUnreadablePreferences(preferencesPath) {
   try {
     const realPath = await resolvePreferencesWritePath(preferencesPath);
     const backupPath = `${realPath}.broken-${Date.now()}`;
-    await fs.copyFile(realPath, backupPath);
+    /* A file that cannot be read cannot be copied, but it can be moved. */
+    await fs.copyFile(realPath, backupPath).catch(() => fs.rename(realPath, backupPath));
     console.warn(`Preferencias ilegibles; copia guardada en ${backupPath}.`);
   } catch (error) {
     console.warn(`No pude respaldar ${preferencesPath}.`, error.message);
@@ -404,6 +405,7 @@ async function getRandomTrack(excludedPaths = []) {
 
 function createWindow() {
   const target = screen.getPrimaryDisplay();
+  kioskMode = true;
   mainWindow = new BrowserWindow({
     x: target.bounds.x,
     y: target.bounds.y,

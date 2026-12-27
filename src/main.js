@@ -217,18 +217,7 @@ function errorMessage(error, fallback) {
 function applyInterfaceMode() {
   clearTimeout(state.controlsTimer);
 
-  if (state.interfaceMode === "visible") {
-    showControls(true);
-    return;
-  }
-
-  if (state.interfaceMode === "hidden") {
-    elements.interface.classList.remove("is-visible");
-    document.body.classList.remove("show-cursor");
-    return;
-  }
-
-  if (state.blackout) {
+  if (state.blackout || state.interfaceMode === "hidden") {
     elements.interface.classList.remove("is-visible");
     document.body.classList.remove("show-cursor");
     return;
@@ -578,11 +567,13 @@ async function toggleFavorite(name = currentPresetName()) {
     state.favorites.add(name);
   }
 
+  /* The deck drops presets that are no longer eligible when it deals; starting
+     it over here would repeat presets that were already seen. */
   if (state.shuffleScope === "favorites" && state.favorites.size === 0) {
     state.shuffleScope = "all";
+    resetShuffleDeck();
   }
 
-  resetShuffleDeck();
   updateFavoriteButton();
   updateShuffleControls();
   renderFavorites();
@@ -605,7 +596,6 @@ async function undoFavoriteRemoval() {
 
   state.lastRemovedFavorite = null;
   state.favorites.add(name);
-  resetShuffleDeck();
   updateFavoriteButton();
   updateShuffleControls();
   renderFavorites();
@@ -1360,7 +1350,8 @@ function openSettings(open) {
 }
 
 function isTextEntryTarget(target) {
-  return target instanceof HTMLElement && target.matches("input, select, textarea, [contenteditable='true']");
+  return target instanceof HTMLElement
+    && target.matches("input:not([type='range']), select, textarea, [contenteditable='true']");
 }
 
 async function chooseLibrary() {
@@ -1380,6 +1371,7 @@ async function indexLibrary(root) {
     }
   } catch (error) {
     setStatus(errorMessage(error, "No pude leer la biblioteca."), "error");
+    elements.libraryRoot.textContent = await window.pretendrop.library.getRoot();
   }
 }
 
@@ -1576,7 +1568,7 @@ function bindControls() {
       : "auto";
     updateSceneControls();
     if (state.interfaceMode === "hidden") {
-      setStatus("interfaz oculta · pulsa O para volver", "ready", { standing: true });
+      setStatus("interfaz oculta · pulsa O para volver", "ready");
     }
     applyInterfaceMode();
     void persistPreferences();
@@ -1631,18 +1623,19 @@ function bindControls() {
     /* Space activates the focused button; the arrows move inside a radio
        group. Only claim those keys when nothing else owns them. */
     const target = event.target instanceof HTMLElement ? event.target : null;
-    const onButton = target?.closest("button, a[href]") != null;
+    const onButton = target?.closest("button, a[href], summary") != null;
+    const onSlider = target?.matches("input[type='range']") === true;
     const inRadioGroup = target?.closest('[role="radiogroup"]') != null;
 
     if (event.key === " ") {
-      if (onButton) return;
+      if (onButton || onSlider) return;
       event.preventDefault();
       void togglePlayback();
     } else if (event.key === "ArrowRight") {
-      if (inRadioGroup) return;
+      if (inRadioGroup || onSlider) return;
       nextPreset();
     } else if (event.key === "ArrowLeft") {
-      if (inRadioGroup) return;
+      if (inRadioGroup || onSlider) return;
       previousPreset();
     } else if (event.key.toLowerCase() === "n") {
       void playRandomTrack();

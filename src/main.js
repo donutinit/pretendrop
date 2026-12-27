@@ -118,7 +118,6 @@ const state = {
   silentOutput: null,
   liveInputNode: null,
   liveInputStream: null,
-  liveInputMono: false,
   visualizer: null,
   presets: {},
   presetNames: [],
@@ -826,15 +825,6 @@ function renderFrame(timestamp = 0) {
       state.visualAudioLevels.timeByteArrayR,
     );
 
-    if (state.liveInputMono) {
-      state.visualAudioLevels.timeByteArrayL.set(
-        state.visualAudioLevels.timeByteArray,
-      );
-      state.visualAudioLevels.timeByteArrayR.set(
-        state.visualAudioLevels.timeByteArray,
-      );
-    }
-
     state.visualizer.render({ audioLevels: state.visualAudioLevels });
   } catch (error) {
     const brokenPreset = state.presetNames[state.presetIndex];
@@ -1014,7 +1004,6 @@ function stopLiveInput() {
   const inputStream = state.liveInputStream;
   state.liveInputNode = null;
   state.liveInputStream = null;
-  state.liveInputMono = false;
   state.liveInputLabel = "";
 
   try {
@@ -1098,9 +1087,6 @@ function attachLiveInput(mode, acquired) {
 
   state.audioSourceMode = mode;
   state.liveInputStream = acquired.stream;
-  /* A mono input only fills the left analyser; render copies it to both
-     sides. Read once here instead of calling getSettings() every frame. */
-  state.liveInputMono = acquired.stream.getAudioTracks()[0]?.getSettings()?.channelCount === 1;
   state.liveInputNode = inputNode;
   state.liveInputLabel = acquired.label;
   state.liveInputNode.connect(state.inputAnalyser);
@@ -1152,14 +1138,19 @@ async function activateLibraryInput() {
   updatePlaybackUi();
 }
 
-async function switchAudioSource(mode, { force = false, persist = true } = {}) {
+async function switchAudioSource(
+  mode,
+  { force = false, persist = true, deviceId = state.microphoneDeviceId } = {},
+) {
   const requestedMode = AUDIO_SOURCE_MODES.has(mode) ? mode : "library";
   const previousMode = state.audioSourceMode;
+  const previousDeviceId = state.microphoneDeviceId;
 
   if (state.switchingAudioSource) return false;
   if (!force && requestedMode === previousMode) return true;
 
   state.switchingAudioSource = true;
+  state.microphoneDeviceId = deviceId;
   updateAudioSourceControls();
 
   try {
@@ -1190,6 +1181,8 @@ async function switchAudioSource(mode, { force = false, persist = true } = {}) {
     if (persist) await persistPreferences();
     return true;
   } catch (error) {
+    state.microphoneDeviceId = previousDeviceId;
+    elements.microphoneDevice.value = previousDeviceId;
     if (!state.liveInputStream && previousMode !== "library") {
       try {
         const restored = previousMode === "microphone"
@@ -1240,13 +1233,15 @@ async function playRandomTrack() {
 
   try {
     const track = await window.pretendrop.library.randomTrack([...state.failedTracks]);
+    await state.audioContext.resume();
+    /* The source may have changed to a live input while the track was picked. */
+    if (state.audioSourceMode !== "library") return false;
     state.currentTrack = track;
     updateTrackUi(track);
 
     state.audio.pause();
     state.audio.src = track.url;
     state.audio.load();
-    await state.audioContext.resume();
     await state.audio.play();
     state.paused = false;
     updatePlaybackUi();
@@ -1254,7 +1249,11 @@ async function playRandomTrack() {
     setStatus("audio reactivo · salida silenciada", "ready", { standing: true });
     return true;
   } catch (error) {
-    setStatus(`No pude reproducir: ${errorMessage(error, "error desconocido")}`, "error");
+    if (state.audioSourceMode !== "library") return false;
+    /* AbortError only means it was paused before it finished loading. */
+    if (error?.name !== "AbortError") {
+      setStatus(`No pude reproducir: ${errorMessage(error, "error desconocido")}`, "error");
+    }
     state.paused = true;
     updatePlaybackUi();
     return false;
@@ -1265,6 +1264,13 @@ async function playRandomTrack() {
 
 async function togglePlayback() {
   if (state.audioSourceMode !== "library") {
+    /* A disconnected input cannot be resumed; it has to be opened again. */
+    const tracks = state.liveInputStream?.getAudioTracks() ?? [];
+    if (state.paused && tracks.every((track) => track.readyState === "ended")) {
+      await switchAudioSource(state.audioSourceMode, { force: true, persist: false });
+      return;
+    }
+
     state.paused = !state.paused;
     state.liveInputStream?.getAudioTracks().forEach((track) => {
       track.enabled = !state.paused;
@@ -1288,7 +1294,9 @@ async function togglePlayback() {
       await state.audioContext.resume();
       await state.audio.play();
       state.paused = false;
-    } catch {
+    } catch (error) {
+      /* Paused again before it started. */
+      if (error?.name === "AbortError") return;
       /* The file may be gone or unreadable since it was picked. */
       await playRandomTrack();
       return;
@@ -1449,6 +1457,10 @@ async function initVisualizer() {
      -160 dB this keeps Web Audio rendering while quantizing to silence at the
      physical output, so system capture cannot feed back into itself. */
   state.silentOutput.gain.value = SILENT_OUTPUT_GAIN;
+  /* Mono tracks and microphones are upmixed here; otherwise the splitter
+     leaves the right side silent. */
+  state.visualGain.channelCount = 2;
+  state.visualGain.channelCountMode = "explicit";
   state.inputAnalyser.connect(state.visualGain);
   state.visualGain.connect(state.visualAnalyser);
   state.visualGain.connect(state.visualChannelSplitter);
@@ -1501,8 +1513,10 @@ function bindControls() {
     void switchAudioSource(elements.audioSource.value);
   });
   elements.microphoneDevice.addEventListener("change", () => {
-    state.microphoneDeviceId = elements.microphoneDevice.value;
-    void switchAudioSource("microphone", { force: true });
+    void switchAudioSource("microphone", {
+      force: true,
+      deviceId: elements.microphoneDevice.value,
+    });
   });
   elements.presetLock.addEventListener("click", togglePresetLock);
   elements.resetChaos.addEventListener("click", resetChaos);

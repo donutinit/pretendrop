@@ -43,7 +43,7 @@ printf '%s\n' \
   'Type=Application' \
   'Name=Pretendrop' \
   'Comment=A Pretentious Backdrop for videos, based on Butterchurn.' \
-  "Exec=$pretendrop_launcher" \
+  "Exec=\"$pretendrop_launcher\"" \
   'Icon=multimedia-player' \
   'Categories=AudioVideo;Audio;Video;' \
   'Keywords=visualizer;music;butterchurn;backdrop;' \
